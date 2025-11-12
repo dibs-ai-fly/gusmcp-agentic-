@@ -1,0 +1,18 @@
+# Virtual environment
+venv/
+__pycache__/
+*.pyc
+
+# Database & backups
+*.db
+*.db.backup
+*.sqlite
+*.zip
+
+# Logs
+logs/
+*.log
+
+# Streamlit cache
+.ui/
+.streamlit/y
