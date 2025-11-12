@@ -16,3 +16,4 @@ logs/
 # Streamlit cache
 .ui/
 .streamlit/y
+.env
