@@ -958,3 +958,41 @@ bash final_setup.sh
 
 # Deploy
 bash deploy.sh
+
+## 🔧 Environment Setup
+
+After cloning the repository, set up your environment:
+
+```bash
+# Copy environment template
+cp .env.example .env
+
+# Edit with your configuration
+nano .env  # or your favorite editor
+
+# Or use automated setup
+python setup_env.py
+# Database
+DATABASE_URL=sqlite:///./gusmcp_enhanced.db
+
+# Security (change in production!)
+SECRET_KEY=your_very_secret_key_here
+ADMIN_PASSWORD=admin123
+
+# Optional API Keys for enhanced features
+OPENROUTER_FREE_KEY=your_key_here
+Z_AI_PREMIUM_KEY=your_key_here
+
+### **7. HAPUS .env DARI GIT JIKA SUDAH TER-TRACK**
+
+```bash
+# Jika .env sudah ter-track sebelumnya, hapus dari git
+git rm --cached .env
+
+# Atau jika ingin keep file lokal tapi remove dari git
+git rm --cached .env
+echo ".env" >> .gitignore
+
+# Commit perubahan ini
+git add .gitignore
+git commit -m "Remove .env from version control"

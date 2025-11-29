@@ -1,0 +1,873 @@
+"""
+GUSMCP ENHANCED - Advanced Management System
+Enhanced version with modern UI, analytics, and powerful features
+Compatible with existing GusMCP architecture
+"""
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import json
+import time
+import sqlite3
+import os
+import sys
+from datetime import datetime, timedelta
+import plotly.express as px
+import plotly.graph_objects as go
+from pathlib import Path
+import logging
+
+# Add project root to path to use existing modules
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+try:
+    from config.settings import DATABASE_CONFIG, APP_CONFIG
+    from database.connection import get_db_session
+    from database.models import Project, Task, User
+    from utils.helpers import setup_logging
+    from core.agent_orchestrator import AgentOrchestrator
+    USE_EXISTING_MODULES = True
+except ImportError as e:
+    print(f"Some modules not available: {e}")
+    USE_EXISTING_MODULES = False
+
+# Setup logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Enhanced Configuration
+class EnhancedConfig:
+    APP_NAME = "GUSMCP Enhanced v2.0"
+    DB_PATH = "gusmcp_enhanced.db"
+    CACHE_DURATION = 300  # 5 minutes
+    
+    # UI Themes
+    THEMES = {
+        "light": {
+            "primary": "#1f77b4",
+            "secondary": "#ff7f0e",
+            "background": "#ffffff"
+        },
+        "dark": {
+            "primary": "#6366f1",
+            "secondary": "#10b981", 
+            "background": "#0f172a"
+        }
+    }
+
+class DatabaseManager:
+    """Enhanced database manager compatible with existing structure"""
+    
+    def __init__(self, db_path=None):
+        self.db_path = db_path or EnhancedConfig.DB_PATH
+        self.init_database()
+    
+    def init_database(self):
+        """Initialize enhanced database tables"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        # Enhanced projects table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS enhanced_projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                description TEXT,
+                status TEXT DEFAULT 'active',
+                priority TEXT DEFAULT 'medium',
+                progress INTEGER DEFAULT 0,
+                budget REAL DEFAULT 0.0,
+                actual_cost REAL DEFAULT 0.0,
+                start_date TIMESTAMP,
+                deadline TIMESTAMP,
+                tags TEXT DEFAULT '[]',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Enhanced tasks table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS enhanced_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER,
+                title TEXT NOT NULL,
+                description TEXT,
+                status TEXT DEFAULT 'todo',
+                priority TEXT DEFAULT 'medium',
+                assignee TEXT,
+                estimated_hours REAL DEFAULT 0.0,
+                actual_hours REAL DEFAULT 0.0,
+                due_date TIMESTAMP,
+                tags TEXT DEFAULT '[]',
+                dependencies TEXT DEFAULT '[]',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (project_id) REFERENCES enhanced_projects (id)
+            )
+        ''')
+        
+        # Analytics table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS enhanced_analytics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                metric_name TEXT NOT NULL,
+                metric_value REAL,
+                category TEXT,
+                recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # System settings table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS enhanced_settings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                setting_key TEXT UNIQUE NOT NULL,
+                setting_value TEXT,
+                description TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Insert default settings
+        default_settings = [
+            ('theme', 'light', 'UI Theme (light/dark)'),
+            ('auto_backup', 'true', 'Enable automatic backups'),
+            ('notifications', 'true', 'Enable notifications'),
+            ('language', 'english', 'Interface language')
+        ]
+        
+        cursor.executemany('''
+            INSERT OR IGNORE INTO enhanced_settings (setting_key, setting_value, description)
+            VALUES (?, ?, ?)
+        ''', default_settings)
+        
+        conn.commit()
+        conn.close()
+        logger.info("Enhanced database initialized successfully")
+    
+    def get_connection(self):
+        """Get database connection"""
+        return sqlite3.connect(self.db_path)
+
+class SessionStateManager:
+    """Enhanced session state management"""
+    
+    def __init__(self):
+        self.setup_default_state()
+    
+    def setup_default_state(self):
+        """Initialize session state with default values"""
+        defaults = {
+            'user_authenticated': False,
+            'current_user': None,
+            'active_project': None,
+            'app_mode': 'dashboard',
+            'theme': 'light',
+            'data_cache': {},
+            'last_refresh': None
+        }
+        
+        for key, value in defaults.items():
+            if key not in st.session_state:
+                st.session_state[key] = value
+    
+    def update_cache(self, key, value):
+        """Update cache with TTL"""
+        st.session_state.data_cache[key] = {
+            'value': value,
+            'timestamp': datetime.now()
+        }
+    
+    def get_cache(self, key):
+        """Get cached value if not expired"""
+        if key in st.session_state.data_cache:
+            cache_data = st.session_state.data_cache[key]
+            age = (datetime.now() - cache_data['timestamp']).total_seconds()
+            if age < EnhancedConfig.CACHE_DURATION:
+                return cache_data['value']
+        return None
+
+class EnhancedUIManager:
+    """Manage enhanced UI components"""
+    
+    @staticmethod
+    def apply_custom_styles():
+        """Apply enhanced custom CSS"""
+        st.markdown(f"""
+        <style>
+            .main-header {{
+                font-size: 3rem;
+                background: linear-gradient(45deg, {EnhancedConfig.THEMES['light']['primary']}, {EnhancedConfig.THEMES['light']['secondary']});
+                -webkit-background-clip: text;
+                -webkit-text-fill-color: transparent;
+                text-align: center;
+                margin-bottom: 2rem;
+                font-weight: bold;
+            }}
+            .metric-card {{
+                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                color: white;
+                padding: 1.5rem;
+                border-radius: 15px;
+                box-shadow: 0 10px 20px rgba(0,0,0,0.1);
+                margin-bottom: 1rem;
+                border: none;
+            }}
+            .metric-card h3 {{
+                color: white !important;
+                margin: 0;
+                font-size: 0.9rem;
+                opacity: 0.9;
+            }}
+            .metric-card .value {{
+                font-size: 2rem;
+                font-weight: bold;
+                margin: 0.5rem 0;
+            }}
+            .success-box {{
+                background: linear-gradient(45deg, #d4edda, #c3e6cb);
+                border: 1px solid #c3e6cb;
+                border-radius: 10px;
+                padding: 1rem;
+                margin: 1rem 0;
+            }}
+            .warning-box {{
+                background: linear-gradient(45deg, #fff3cd, #ffeaa7);
+                border: 1px solid #ffeaa7;
+                border-radius: 10px;
+                padding: 1rem;
+                margin: 1rem 0;
+            }}
+            .stButton>button {{
+                background: linear-gradient(45deg, #667eea, #764ba2);
+                color: white;
+                border: none;
+                border-radius: 8px;
+                padding: 0.5rem 1rem;
+                font-weight: bold;
+            }}
+            .sidebar .sidebar-content {{
+                background: linear-gradient(180deg, #f8f9fa 0%, #e9ecef 100%);
+            }}
+        </style>
+        """, unsafe_allow_html=True)
+    
+    @staticmethod
+    def create_metric_card(title, value, delta=None, delta_color="normal"):
+        """Create a beautiful metric card"""
+        with st.container():
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>{title}</h3>
+                <div class="value">{value}</div>
+                {"<div style='font-size: 0.8rem; opacity: 0.8;'>" + delta + "</div>" if delta else ""}
+            </div>
+            """, unsafe_allow_html=True)
+
+class DataGenerator:
+    """Generate sample data for demonstration"""
+    
+    @staticmethod
+    def generate_project_data():
+        """Generate sample project data"""
+        return [
+            {
+                'id': i + 1,
+                'name': f'Project {chr(65+i)}',
+                'status': np.random.choice(['active', 'completed', 'on_hold'], p=[0.6, 0.3, 0.1]),
+                'progress': np.random.randint(0, 101),
+                'priority': np.random.choice(['low', 'medium', 'high', 'critical'], p=[0.2, 0.5, 0.2, 0.1]),
+                'budget': np.random.uniform(1000, 50000),
+                'actual_cost': np.random.uniform(800, 45000),
+                'start_date': (datetime.now() - timedelta(days=np.random.randint(0, 365))).strftime('%Y-%m-%d'),
+                'deadline': (datetime.now() + timedelta(days=np.random.randint(30, 365))).strftime('%Y-%m-%d')
+            }
+            for i in range(8)
+        ]
+    
+    @staticmethod
+    def generate_task_data(project_count=8):
+        """Generate sample task data"""
+        tasks = []
+        for project_id in range(1, project_count + 1):
+            for j in range(np.random.randint(3, 8)):
+                tasks.append({
+                    'id': len(tasks) + 1,
+                    'project_id': project_id,
+                    'title': f'Task {j+1} for Project {project_id}',
+                    'status': np.random.choice(['todo', 'in_progress', 'review', 'done'], p=[0.2, 0.3, 0.2, 0.3]),
+                    'priority': np.random.choice(['low', 'medium', 'high'], p=[0.3, 0.5, 0.2]),
+                    'assignee': np.random.choice(['John Doe', 'Jane Smith', 'Bob Johnson', 'Alice Brown']),
+                    'estimated_hours': np.random.uniform(1, 40),
+                    'actual_hours': np.random.uniform(0.5, 35),
+                    'due_date': (datetime.now() + timedelta(days=np.random.randint(1, 60))).strftime('%Y-%m-%d')
+                })
+        return tasks
+
+class EnhancedApp:
+    """Main enhanced application class"""
+    
+    def __init__(self):
+        self.config = EnhancedConfig()
+        self.db_manager = DatabaseManager()
+        self.state_manager = SessionStateManager()
+        self.ui_manager = EnhancedUIManager()
+        self.data_gen = DataGenerator()
+        
+        # Apply UI styles
+        self.ui_manager.apply_custom_styles()
+    
+    def run(self):
+        """Main application runner"""
+        # Authentication check
+        if not st.session_state.user_authenticated:
+            self.show_login()
+            return
+        
+        # Main application
+        self.render_sidebar()
+        self.render_main_content()
+    
+    def show_login(self):
+        """Enhanced login screen"""
+        col1, col2, col3 = st.columns([1, 2, 1])
+        
+        with col2:
+            st.markdown('<div class="main-header">🔐 GUSMCP Enhanced</div>', unsafe_allow_html=True)
+            
+            with st.form("login_form"):
+                st.subheader("Login to Enhanced System")
+                
+                username = st.text_input("Username", value="admin")
+                password = st.text_input("Password", type="password", value="admin123")
+                
+                if st.form_submit_button("🚀 Login", use_container_width=True):
+                    if self.authenticate_user(username, password):
+                        st.session_state.user_authenticated = True
+                        st.session_state.current_user = {
+                            'username': username,
+                            'role': 'admin',
+                            'login_time': datetime.now()
+                        }
+                        st.rerun()
+                    else:
+                        st.error("❌ Invalid credentials. Try admin/admin123")
+            
+            # Demo credentials
+            st.info("**Demo Credentials:**\n- Username: admin\n- Password: admin123")
+    
+    def authenticate_user(self, username, password):
+        """Simple authentication (replace with proper auth in production)"""
+        return username == "admin" and password == "admin123"
+    
+    def render_sidebar(self):
+        """Enhanced sidebar navigation"""
+        with st.sidebar:
+            st.markdown(f"## 🚀 Welcome, {st.session_state.current_user['username']}!")
+            st.divider()
+            
+            # Navigation
+            app_mode = st.selectbox(
+                "Navigation",
+                ["Dashboard", "Project Management", "Task Board", "Analytics", "Agent Control", "System Settings"],
+                key="app_mode_select"
+            )
+            st.session_state.app_mode = app_mode.lower().replace(" ", "_")
+            
+            # Quick stats
+            st.divider()
+            st.subheader("📊 Quick Stats")
+            
+            # Sample metrics in sidebar
+            col1, col2 = st.columns(2)
+            with col1:
+                st.metric("Projects", "12", "+2")
+            with col2:
+                st.metric("Tasks", "45", "+5")
+            
+            # Logout button
+            st.divider()
+            if st.button("🚪 Logout", use_container_width=True):
+                st.session_state.user_authenticated = False
+                st.session_state.current_user = None
+                st.rerun()
+    
+    def render_main_content(self):
+        """Render main content based on selected mode"""
+        mode_handlers = {
+            'dashboard': self.render_dashboard,
+            'project_management': self.render_project_management,
+            'task_board': self.render_task_board,
+            'analytics': self.render_analytics,
+            'agent_control': self.render_agent_control,
+            'system_settings': self.render_system_settings
+        }
+        
+        handler = mode_handlers.get(st.session_state.app_mode, self.render_dashboard)
+        handler()
+    
+    def render_dashboard(self):
+        """Enhanced dashboard with real-time metrics"""
+        st.markdown('<div class="main-header">🚀 Enhanced Dashboard</div>', unsafe_allow_html=True)
+        
+        # Real-time metrics row
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            self.ui_manager.create_metric_card("Active Projects", "12", "+2")
+        with col2:
+            self.ui_manager.create_metric_card("Tasks Completed", "45", "+5")
+        with col3:
+            self.ui_manager.create_metric_card("Team Performance", "89%", "+3%")
+        with col4:
+            self.ui_manager.create_metric_card("Upcoming Deadlines", "3", "-1")
+        
+        # Charts and analytics
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            self.render_project_progress_chart()
+        
+        with col2:
+            self.render_task_distribution_chart()
+        
+        # Recent activity
+        st.subheader("📈 Recent Activity")
+        self.render_recent_activity()
+    
+    def render_project_progress_chart(self):
+        """Render project progress chart"""
+        projects = self.data_gen.generate_project_data()
+        df = pd.DataFrame(projects)
+        
+        fig = px.bar(df, x='name', y='progress', color='status',
+                    title="Project Progress Overview", 
+                    color_discrete_sequence=px.colors.qualitative.Set3)
+        fig.update_layout(height=400)
+        st.plotly_chart(fig, use_container_width=True)
+    
+    def render_task_distribution_chart(self):
+        """Render task distribution chart"""
+        tasks = self.data_gen.generate_task_data()
+        df = pd.DataFrame(tasks)
+        
+        status_counts = df['status'].value_counts()
+        
+        fig = px.pie(values=status_counts.values, names=status_counts.index,
+                    title="Task Distribution by Status", 
+                    color_discrete_sequence=px.colors.qualitative.Pastel)
+        fig.update_layout(height=400)
+        st.plotly_chart(fig, use_container_width=True)
+    
+    def render_recent_activity(self):
+        """Render recent activity timeline"""
+        activities = [
+            {"time": "10:30 AM", "action": "Task completed", "details": "Mobile app login feature", "user": "John Doe"},
+            {"time": "09:15 AM", "action": "New project created", "details": "Customer portal development", "user": "Jane Smith"},
+            {"time": "Yesterday", "action": "Database backup", "details": "Automated backup completed", "user": "System"},
+            {"time": "Yesterday", "action": "Team meeting", "details": "Sprint planning session", "user": "Alice Brown"}
+        ]
+        
+        for activity in activities:
+            with st.container():
+                col1, col2, col3 = st.columns([2, 3, 2])
+                with col1:
+                    st.write(f"**{activity['time']}**")
+                with col2:
+                    st.write(f"{activity['action']}: {activity['details']}")
+                with col3:
+                    st.write(f"👤 {activity['user']}")
+                st.divider()
+    
+    def render_project_management(self):
+        """Enhanced project management"""
+        st.markdown('<div class="main-header">📁 Project Management</div>', unsafe_allow_html=True)
+        
+        tab1, tab2, tab3 = st.tabs(["Project List", "Create Project", "Project Analytics"])
+        
+        with tab1:
+            self.render_project_list()
+        
+        with tab2:
+            self.render_project_creation()
+        
+        with tab3:
+            self.render_project_analytics()
+    
+    def render_project_list(self):
+        """Render project list with enhanced features"""
+        projects = self.data_gen.generate_project_data()
+        
+        for project in projects:
+            with st.expander(f"📋 {project['name']} - {project['status'].title()}", expanded=False):
+                col1, col2, col3 = st.columns([3, 2, 1])
+                
+                with col1:
+                    st.progress(project['progress'] / 100)
+                    st.write(f"**Progress:** {project['progress']}%")
+                    st.write(f"**Priority:** {project['priority'].title()}")
+                
+                with col2:
+                    st.write(f"**Start:** {project['start_date']}")
+                    st.write(f"**Deadline:** {project['deadline']}")
+                    st.write(f"**Budget:** ${project['budget']:,.2f}")
+                
+                with col3:
+                    status_color = {
+                        'active': 'green',
+                        'completed': 'blue', 
+                        'on_hold': 'orange'
+                    }.get(project['status'], 'gray')
+                    
+                    st.write(f":{status_color}[**{project['status'].replace('_', ' ').title()}**]")
+                    
+                    if st.button("Edit", key=f"edit_{project['id']}"):
+                        st.info(f"Editing project: {project['name']}")
+    
+    def render_project_creation(self):
+        """Render project creation form"""
+        with st.form("create_project_form"):
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                project_name = st.text_input("Project Name", placeholder="Enter project name")
+                project_description = st.text_area("Description", placeholder="Project description")
+                priority = st.selectbox("Priority", ["Low", "Medium", "High", "Critical"])
+            
+            with col2:
+                start_date = st.date_input("Start Date", datetime.now())
+                deadline = st.date_input("Deadline", datetime.now() + timedelta(days=30))
+                budget = st.number_input("Budget ($)", min_value=0.0, value=10000.0)
+                tags = st.multiselect("Tags", ["Web", "Mobile", "API", "Database", "AI", "Analytics"])
+            
+            if st.form_submit_button("🚀 Create Project", use_container_width=True):
+                if project_name:
+                    st.success(f"Project '{project_name}' created successfully!")
+                else:
+                    st.error("Please enter a project name")
+    
+    def render_project_analytics(self):
+        """Render project analytics"""
+        projects = self.data_gen.generate_project_data()
+        df = pd.DataFrame(projects)
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            # Budget vs Actual
+            fig = go.Figure()
+            fig.add_trace(go.Bar(name='Budget', x=df['name'], y=df['budget']))
+            fig.add_trace(go.Bar(name='Actual Cost', x=df['name'], y=df['actual_cost']))
+            fig.update_layout(title="Budget vs Actual Cost", barmode='group')
+            st.plotly_chart(fig, use_container_width=True)
+        
+        with col2:
+            # Progress distribution
+            fig = px.histogram(df, x='progress', nbins=10, title="Progress Distribution")
+            st.plotly_chart(fig, use_container_width=True)
+    
+    def render_task_board(self):
+        """Enhanced Kanban task board"""
+        st.markdown('<div class="main-header">✅ Task Board</div>', unsafe_allow_html=True)
+        
+        # Task creation
+        with st.form("create_task_form"):
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                task_title = st.text_input("Task Title")
+                task_description = st.text_area("Description")
+                project = st.selectbox("Project", [f"Project {chr(65+i)}" for i in range(8)])
+            
+            with col2:
+                assignee = st.selectbox("Assignee", ["John Doe", "Jane Smith", "Bob Johnson", "Alice Brown"])
+                priority = st.selectbox("Priority", ["Low", "Medium", "High", "Critical"])
+                due_date = st.date_input("Due Date", datetime.now() + timedelta(days=7))
+            
+            if st.form_submit_button("✅ Create Task", use_container_width=True):
+                if task_title:
+                    st.success(f"Task '{task_title}' created!")
+                else:
+                    st.error("Please enter a task title")
+        
+        # Kanban board
+        st.subheader("📋 Kanban Board")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        status_columns = {
+            "To Do": ["Design homepage", "Setup database", "Write documentation"],
+            "In Progress": ["Develop API endpoints", "Create user authentication"],
+            "Review": ["Code review", "UI/UX review"],
+            "Done": ["Project setup", "Requirements gathering"]
+        }
+        
+        for status, tasks in status_columns.items():
+            with (col1 if status == "To Do" else 
+                  col2 if status == "In Progress" else 
+                  col3 if status == "Review" else col4):
+                
+                st.subheader(f"{status} ({len(tasks)})")
+                
+                for task in tasks:
+                    with st.container():
+                        st.write(f"**{task}**")
+                        st.caption(f"Assignee: {np.random.choice(['John', 'Jane', 'Bob', 'Alice'])}")
+                        st.caption(f"Priority: {np.random.choice(['Low', 'Medium', 'High'])}")
+                        
+                        col_btn1, col_btn2 = st.columns(2)
+                        with col_btn1:
+                            if st.button("Edit", key=f"edit_{task}", use_container_width=True):
+                                st.info(f"Editing: {task}")
+                        with col_btn2:
+                            if st.button("Delete", key=f"del_{task}", use_container_width=True):
+                                st.warning(f"Deleting: {task}")
+                        
+                        st.divider()
+    
+    def render_analytics(self):
+        """Enhanced analytics dashboard"""
+        st.markdown('<div class="main-header">📊 Advanced Analytics</div>', unsafe_allow_html=True)
+        
+        # Generate sample time series data
+        dates = pd.date_range(start='2024-01-01', end='2024-01-31', freq='D')
+        analytics_data = {
+            'Date': dates,
+            'Tasks Completed': np.random.randint(1, 20, len(dates)),
+            'New Projects': np.random.randint(0, 5, len(dates)),
+            'Team Hours': np.random.randint(20, 100, len(dates)),
+            'Bugs Reported': np.random.randint(0, 10, len(dates))
+        }
+        df = pd.DataFrame(analytics_data)
+        
+        # Metrics overview
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Total Tasks", df['Tasks Completed'].sum())
+        with col2:
+            st.metric("Avg Daily Tasks", round(df['Tasks Completed'].mean(), 1))
+        with col3:
+            st.metric("Total Projects", df['New Projects'].sum())
+        with col4:
+            st.metric("Productivity Score", "94%")
+        
+        # Interactive charts
+        tab1, tab2, tab3 = st.tabs(["Trend Analysis", "Performance Metrics", "Custom Reports"])
+        
+        with tab1:
+            st.subheader("Trend Analysis")
+            
+            selected_metric = st.selectbox("Select Metric", 
+                                         ['Tasks Completed', 'New Projects', 'Team Hours', 'Bugs Reported'])
+            
+            fig = px.line(df, x='Date', y=selected_metric, 
+                         title=f"{selected_metric} Over Time")
+            st.plotly_chart(fig, use_container_width=True)
+        
+        with tab2:
+            st.subheader("Team Performance")
+            
+            # Simulate team performance data
+            team_data = {
+                'Member': ['John Doe', 'Jane Smith', 'Bob Johnson', 'Alice Brown', 'Charlie Wilson'],
+                'Tasks Completed': [45, 38, 52, 29, 41],
+                'Quality Score': [95, 92, 88, 96, 90],
+                'Avg Time per Task': [2.1, 3.2, 1.8, 4.1, 2.5]
+            }
+            df_team = pd.DataFrame(team_data)
+            
+            fig = px.bar(df_team, x='Member', y='Tasks Completed',
+                        title="Tasks Completed by Team Member")
+            st.plotly_chart(fig, use_container_width=True)
+        
+        with tab3:
+            st.subheader("Custom Report Generator")
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                report_type = st.selectbox("Report Type", 
+                                         ["Task Analysis", "Project Progress", "Team Performance"])
+                date_range = st.date_input("Date Range", 
+                                         [datetime(2024, 1, 1), datetime(2024, 1, 31)])
+            
+            with col2:
+                metrics = st.multiselect("Select Metrics", 
+                                       ["Tasks Completed", "Hours Logged", "Bugs Reported", "Projects Created"])
+                format_type = st.selectbox("Export Format", ["PDF", "CSV", "Excel"])
+            
+            if st.button("📈 Generate Report", use_container_width=True):
+                with st.spinner("Generating report..."):
+                    time.sleep(2)
+                    st.success("Report generated successfully!")
+                    
+                    # Display sample report
+                    if metrics:
+                        report_df = df[['Date'] + metrics].head(10)
+                    else:
+                        report_df = df.head(10)
+                    
+                    st.dataframe(report_df, use_container_width=True)
+    
+    def render_agent_control(self):
+        """Agent control panel (integration with existing agents)"""
+        st.markdown('<div class="main-header">🤖 Agent Control Center</div>', unsafe_allow_html=True)
+        
+        if not USE_EXISTING_MODULES:
+            st.warning("⚠️ Existing agent modules not available. Running in demo mode.")
+        
+        tab1, tab2, tab3 = st.tabs(["Agent Status", "Run Agents", "Agent Logs"])
+        
+        with tab1:
+            st.subheader("Agent Status")
+            
+            agents = [
+                {"name": "Coder Agent", "status": "🟢 Online", "last_run": "2 hours ago"},
+                {"name": "Reviewer Agent", "status": "🟢 Online", "last_run": "1 hour ago"},
+                {"name": "Runner Agent", "status": "🟡 Idle", "last_run": "5 hours ago"},
+                {"name": "Dialog Agent", "status": "🔴 Offline", "last_run": "1 day ago"}
+            ]
+            
+            for agent in agents:
+                col1, col2, col3 = st.columns([3, 2, 1])
+                with col1:
+                    st.write(f"**{agent['name']}**")
+                with col2:
+                    st.write(agent['status'])
+                with col3:
+                    st.write(agent['last_run'])
+                st.divider()
+        
+        with tab2:
+            st.subheader("Run Agents")
+            
+            selected_agent = st.selectbox("Select Agent", 
+                                        ["Coder Agent", "Reviewer Agent", "Runner Agent", "Dialog Agent"])
+            
+            agent_input = st.text_area("Input for Agent", placeholder="Enter task or command for the agent...")
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("🚀 Run Agent", use_container_width=True):
+                    with st.spinner(f"Running {selected_agent}..."):
+                        time.sleep(2)
+                        st.success(f"{selected_agent} completed successfully!")
+                        st.info(f"**Output:** Simulated output for '{agent_input}'")
+            
+            with col2:
+                if st.button("📊 View Results", use_container_width=True):
+                    st.info("Agent results would be displayed here")
+        
+        with tab3:
+            st.subheader("Agent Logs")
+            
+            # Sample logs
+            logs = [
+                {"timestamp": "2024-01-15 10:30:15", "agent": "Coder", "level": "INFO", "message": "Task completed successfully"},
+                {"timestamp": "2024-01-15 10:25:30", "agent": "Reviewer", "level": "WARNING", "message": "Code review in progress"},
+                {"timestamp": "2024-01-15 09:45:12", "agent": "Runner", "level": "ERROR", "message": "Execution timeout"},
+                {"timestamp": "2024-01-15 09:30:45", "agent": "Dialog", "level": "INFO", "message": "Session started"}
+            ]
+            
+            for log in logs:
+                level_color = {
+                    "INFO": "blue",
+                    "WARNING": "orange", 
+                    "ERROR": "red"
+                }.get(log['level'], 'gray')
+                
+                st.write(f"`{log['timestamp']}` - **{log['agent']}** - :{level_color}[{log['level']}] - {log['message']}")
+    
+    def render_system_settings(self):
+        """Enhanced system settings"""
+        st.markdown('<div class="main-header">⚙️ System Settings</div>', unsafe_allow_html=True)
+        
+        tab1, tab2, tab3, tab4 = st.tabs(["General", "Appearance", "Notifications", "Backup"])
+        
+        with tab1:
+            st.subheader("General Settings")
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                app_name = st.text_input("Application Name", value="GUSMCP Enhanced")
+                company_name = st.text_input("Company Name", value="Your Company")
+                language = st.selectbox("Language", ["English", "Spanish", "French", "German"])
+            
+            with col2:
+                timezone = st.selectbox("Time Zone", ["UTC", "EST", "PST", "CET", "IST"])
+                date_format = st.selectbox("Date Format", ["YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"])
+                auto_save = st.checkbox("Enable Auto-save", value=True)
+            
+            if st.button("💾 Save General Settings", use_container_width=True):
+                st.success("General settings saved successfully!")
+        
+        with tab2:
+            st.subheader("Appearance Settings")
+            
+            theme = st.selectbox("Theme", ["Light", "Dark", "Auto"])
+            primary_color = st.color_picker("Primary Color", "#1f77b4")
+            font_size = st.slider("Font Size", min_value=12, max_value=24, value=16)
+            
+            if st.button("🎨 Apply Appearance", use_container_width=True):
+                st.success("Appearance settings applied!")
+        
+        with tab3:
+            st.subheader("Notification Settings")
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                email_notifications = st.checkbox("Email Notifications", value=True)
+                push_notifications = st.checkbox("Push Notifications", value=True)
+                task_reminders = st.checkbox("Task Reminders", value=True)
+            
+            with col2:
+                project_updates = st.checkbox("Project Updates", value=True)
+                system_alerts = st.checkbox("System Alerts", value=True)
+                daily_digest = st.checkbox("Daily Digest", value=True)
+            
+            if st.button("🔔 Save Notification Settings", use_container_width=True):
+                st.success("Notification settings saved!")
+        
+        with tab4:
+            st.subheader("Backup & Restore")
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                st.info("**Backup Information**")
+                st.write("Last Backup: 2024-01-15 02:00")
+                st.write("Backup Size: 45.2 MB")
+                st.write("Next Scheduled: 2024-01-16 02:00")
+                
+                if st.button("💾 Create Backup", use_container_width=True):
+                    with st.spinner("Creating backup..."):
+                        time.sleep(3)
+                    st.success("Backup created successfully!")
+            
+            with col2:
+                st.warning("**Restore System**")
+                uploaded_file = st.file_uploader("Choose backup file", type=['zip', 'json', 'sql'])
+                
+                if uploaded_file is not None:
+                    if st.button("🔄 Restore Backup", type="secondary", use_container_width=True):
+                        with st.spinner("Restoring backup..."):
+                            time.sleep(3)
+                        st.success("Backup restored successfully!")
+
+def main():
+    """Main application entry point"""
+    try:
+        app = EnhancedApp()
+        app.run()
+    except Exception as e:
+        st.error(f"Application error: {str(e)}")
+        logger.error(f"Application error: {str(e)}", exc_info=True)
+
+if __name__ == "__main__":
+    main()

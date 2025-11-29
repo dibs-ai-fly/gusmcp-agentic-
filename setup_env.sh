@@ -1,36 +1,29 @@
 #!/bin/bash
 
-echo "🔧 Setup Virtual Environment untuk Xgus MCP Orchestrator..."
+echo "🚀 GUSMCP Enhanced - Environment Setup"
+echo "======================================"
 
-# Cek apakah sudah ada venv
-if [ -d "venv" ]; then
-    echo "⚠️  Virtual environment sudah ada. Menghapus yang lama..."
-    rm -rf venv
+if [ -f ".env" ]; then
+    echo "✅ .env file already exists"
+else
+    if [ -f ".env.example" ]; then
+        echo "📝 Creating .env from template..."
+        cp .env.example .env
+        echo "✅ .env file created"
+        echo "📋 Please edit .env file with your actual configuration:"
+        echo "   nano .env  # or your favorite editor"
+    else
+        echo "❌ .env.example not found"
+        exit 1
+    fi
 fi
 
-# Buat virtual environment baru
-echo "📦 Membuat virtual environment baru..."
-python3 -m venv venv
-
-# Aktivasi venv
-echo "✨ Mengaktifkan virtual environment..."
-source venv/bin/activate
-
-# Upgrade pip
-echo "⬆️  Upgrade pip..."
-pip install --upgrade pip
-
-# Install dependencies
-echo "📥 Menginstall dependencies dari requirements.txt..."
-pip install -r requirements.txt
-
-# Verifikasi instalasi
-echo ""
-echo "✅ Instalasi selesai! Berikut daftar package yang terinstall:"
-pip list
+# Set secure permissions
+chmod 600 .env
+echo "🔒 Set secure permissions on .env file"
 
 echo ""
-echo "🎉 Setup selesai!"
-echo "💡 Untuk mengaktifkan venv di session berikutnya, jalankan:"
-echo "   source venv/bin/activate"
-
+echo "🎯 Next steps:"
+echo "   1. Edit .env file with your API keys (optional)"
+echo "   2. Run: python database/init_db.py"
+echo "   3. Run: streamlit run app.py"

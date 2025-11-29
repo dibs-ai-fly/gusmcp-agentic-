@@ -16,4 +16,16 @@ logs/
 # Streamlit cache
 .ui/
 .streamlit/y
+# Sensitive files
 .env
+*.env
+
+# Environment Variables
+.env
+*.env
+.env.local
+.env.production
+
+# Configuration files with secrets
+config/secrets.yaml
+config/credentials.json
